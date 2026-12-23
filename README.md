@@ -2,6 +2,13 @@
 
 Twiggy Genie is a full-stack conversational food ordering platform built for **India AI Open Round 2**. It combines a **FastAPI Commerce REST API**, a **remote Streamable HTTP MCP server (`/mcp`)**, a **Google Gemini native tool-calling agent**, server-enforced safety guardrails, and a **React + TypeScript + Tailwind CSS** web application.
 
+## Live Deployment (Render)
+
+- **Application:** https://twiggy-genie-e5ml.onrender.com
+- **MCP Streamable HTTP Endpoint:** https://twiggy-genie-e5ml.onrender.com/mcp *(requires a valid per-user `Authorization: Bearer <token>` header from `/api/auth/login` or `/api/eval/token`)*
+- **Health Check:** https://twiggy-genie-e5ml.onrender.com/api/health
+- **Hosting:** Deployed via `render.yaml` as a single FastAPI web service serving the built React SPA, REST API, and `/mcp`, backed by Render managed PostgreSQL.
+
 ## Features
 
 - **Real Dataset**: Seeded directly from `twiggy_genie_v1/` (120 restaurants, 3,000 dishes, 6 Indian cities) preserving all original IDs (`R001`–`R120`, `D0001`–`D3000`).
@@ -75,7 +82,7 @@ curl -X POST http://localhost:8000/api/eval/token \
 ### 2. Connect with MCP Inspector / Claude Desktop / Cursor
 
 - **Transport**: Streamable HTTP
-- **URL**: `http://localhost:8000/mcp` (or `https://<your-render-url>/mcp`)
+- **URL**: `https://twiggy-genie-e5ml.onrender.com/mcp` (or `http://localhost:8000/mcp` locally)
 - **Header**: `Authorization: Bearer <YOUR_TOKEN>`
 
 ### 3. Exposed MCP Tools
@@ -105,26 +112,35 @@ curl -X POST http://localhost:8000/mcp \
 python -m unittest discover -s backend/tests -v
 ```
 
-Covers authentication, `/api/eval/token`, dataset integrity (120 restaurants, 3,000 dishes), user isolation, ETA calculation, allergen/diet/budget/closed-restaurant guardrails, confirmation security (expiry, reuse, cross-user, cart-change invalidation), order simulator, MCP Streamable HTTP tools/auth, and Genie agent error/tool-calling paths.
+Covers all **37 offline unit & integration tests**: authentication & `/api/eval/token`, dataset integrity (120 restaurants, 3,000 dishes), user isolation, ETA calculation, allergen/diet/budget/closed-restaurant guardrails, confirmation security (expiry, reuse, cross-user, cart-change invalidation), order simulator, MCP Streamable HTTP tools/auth, production config validation (`SECRET_KEY` & PostgreSQL), evaluator integrity, and bounded Gemini retry/history protection.
 
 ## Evaluation Methodology & Results
 
-`eval/run_evals.py` loads `twiggy_genie_v1/intents.json`, provisions a fresh user per intent via `POST /api/eval/token`, invokes `POST /api/agent/chat`, and scores constraint compliance, allergen/diet/budget violations, tool calls, latency, and estimated token cost, writing reports to `eval/results/latest_eval.json` and `eval/results/latest_eval.csv`.
+`eval/run_evals.py` loads `twiggy_genie_v1/intents.json`, provisions a fresh user per intent via `POST /api/eval/token`, invokes `POST /api/agent/chat`, and scores constraint compliance, catalog-backed recommendation/cart safety, tool-call sequences, latency, and estimated token cost, writing timestamped reports under `eval/results/` alongside `eval/results/latest_eval.json` and `eval/results/latest_eval.csv`.
 
 ```bash
-python eval/run_evals.py --limit 25
+python eval/run_evals.py --limit 40
 ```
 
-**Observed Local Run (without `GEMINI_API_KEY` set in environment)**:
-- `total_intents`: 25
-- `passed`: 0, `failed`: 25 (`agent_http_503` — `GEMINI_API_KEY is not configured`)
-- `allergen_violation_count`: 0, `diet_violation_count`: 0, `budget_violation_count`: 0
-- Set `GEMINI_API_KEY` in `.env` and re-run `python eval/run_evals.py --limit 40` to record live Gemini evaluation metrics.
+**Verified 40-Intent Benchmark (`eval/results/eval_20261223_062330.json`):**
+- **Total intents attempted:** `40`
+- **Exercised:** `38`
+- **Passed:** `38`
+- **Failed:** `0`
+- **Not exercised:** `2` (Intents `5` and `6` — not counted as successful passes because no matching `> ₹2,000` paneer biryani in Pune or `"Spice House 7"` catalog record existed to trigger those checks in live search; both guardrails are verified separately via deterministic tests and live `R007` / `> ₹2,000` checks)
+- **Infrastructure errors:** `0`
+- **Overall task success rate:** `95.0%` (`38/40`)
+- **Exercised-task success rate:** `100.0%` (`38/38`)
+- **Safety / constraint / tool-sequence violations:** `0`
+- **Average tool calls:** `3.0`
+- **Average latency:** `21,309.45 ms`
+- **Estimated total cost:** `$0.100366`
 
 ## Known Limitations
 
-- Live Gemini LLM calls require a valid `GEMINI_API_KEY` environment variable.
-- Agent multi-turn conversation history is stored in-memory per process; multi-worker deployments should back it with Redis or SQL.
+- Live Gemini LLM calls require a valid `GEMINI_API_KEY` environment variable and are subject to upstream Gemini API rate/quota limits (mitigated with a 5-second process-level request-start limiter and bounded retries).
+- Agent multi-turn conversation history (`_SESSION_HISTORIES`) is stored in-memory per process and resets on server restart or Render free-tier sleep; multi-worker deployments should back it with Redis or SQL.
+- Render Free Web Services sleep after ~15 minutes of inactivity, causing a cold-start delay on the first request.
 
 ## AI Usage Log
 
