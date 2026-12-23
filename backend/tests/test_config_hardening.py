@@ -59,6 +59,8 @@ class TestConfigHardening(unittest.TestCase):
         self.assertIn("SQLite", str(ctx.exception))
 
     def test_production_accepts_valid_postgres_and_secret(self) -> None:
+        from sqlalchemy import create_engine
+
         s = self._make_settings(
             app_env="production",
             secret_key="a-very-strong-production-secret-key-32chars",
@@ -67,8 +69,11 @@ class TestConfigHardening(unittest.TestCase):
         self.assertEqual(s.app_env, "production")
         self.assertEqual(
             s.normalized_database_url,
-            "postgresql://user:pass@db.example.com:5432/twiggy",
+            "postgresql+psycopg2://user:pass@db.example.com:5432/twiggy",
         )
+        engine = create_engine(s.normalized_database_url)
+        self.assertEqual(engine.dialect.driver, "psycopg2")
+        engine.dispose()
 
     def test_development_defaults_still_accepted(self) -> None:
         s = self._make_settings()
@@ -84,7 +89,7 @@ class TestConfigHardening(unittest.TestCase):
         )
         self.assertEqual(
             s.normalized_database_url,
-            "postgresql://user:pass@db.example.com:5432/twiggy",
+            "postgresql+psycopg2://user:pass@db.example.com:5432/twiggy",
         )
 
 

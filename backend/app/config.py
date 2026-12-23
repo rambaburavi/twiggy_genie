@@ -36,9 +36,11 @@ class Settings(BaseSettings):
 
     @property
     def normalized_database_url(self) -> str:
-        """Normalize postgres:// URLs from hosting providers to postgresql://."""
+        """Normalize postgres:// and postgresql:// URLs to explicit postgresql+psycopg2://."""
         if self.database_url.startswith("postgres://"):
-            return self.database_url.replace("postgres://", "postgresql://", 1)
+            return self.database_url.replace("postgres://", "postgresql+psycopg2://", 1)
+        if self.database_url.startswith("postgresql://"):
+            return self.database_url.replace("postgresql://", "postgresql+psycopg2://", 1)
         return self.database_url
 
     @model_validator(mode="after")
@@ -56,7 +58,7 @@ class Settings(BaseSettings):
             norm_db = self.normalized_database_url.lower()
             if norm_db.startswith("sqlite"):
                 raise ValueError("SQLite DATABASE_URL is not permitted in production; configure PostgreSQL.")
-            if not norm_db.startswith("postgresql://"):
+            if not norm_db.startswith(("postgresql://", "postgresql+psycopg2://", "postgresql+psycopg://")):
                 raise ValueError("DATABASE_URL in production must be a valid PostgreSQL URL.")
         return self
 
