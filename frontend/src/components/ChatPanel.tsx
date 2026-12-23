@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { resetAgentChat, streamAgentChat } from "../services/api";
 import type { Cart, ChatMessage, ToolTraceEntry, UserProfile } from "../types";
+import { MarkdownMessage } from "./MarkdownMessage";
 
 interface ChatPanelProps {
   user: UserProfile;
@@ -262,15 +263,23 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 )}
 
                 <div
-                  className={`rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap leading-relaxed shadow-sm ${
+                  className={`rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
                     isUser
-                      ? "bg-[#3B1F5E] text-white"
+                      ? "bg-[#3B1F5E] text-white whitespace-pre-wrap"
                       : msg.error
-                      ? "bg-red-50 border border-red-200 text-red-800"
+                      ? "bg-red-50 border border-red-200 text-red-800 whitespace-pre-wrap"
                       : "bg-white border border-stone-200 text-stone-800"
                   }`}
                 >
-                  {msg.content || (msg.streaming ? "Thinking..." : "")}
+                  {isUser || msg.error ? (
+                    msg.content
+                  ) : msg.content ? (
+                    <MarkdownMessage content={msg.content} />
+                  ) : msg.streaming ? (
+                    "Thinking..."
+                  ) : (
+                    ""
+                  )}
                 </div>
               </div>
 
