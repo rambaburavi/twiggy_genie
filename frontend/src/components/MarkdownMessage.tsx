@@ -11,6 +11,14 @@ function isSafeUrl(url: string): boolean {
 }
 
 /**
+ * Unescape CommonMark backslash-escaped punctuation (e.g., \- or \*)
+ * in plain text segments outside inline code spans.
+ */
+function unescapeMarkdownText(text: string): string {
+  return text.replace(/\\([\\`*_{}[\]()#+\-.!|])/g, "$1");
+}
+
+/**
  * Render inline Markdown tokens (inline code, bold, italic, safe links)
  * as React nodes without ever using dangerouslySetInnerHTML.
  * Unclosed tokens during SSE streaming degrade gracefully to plain text.
@@ -20,25 +28,28 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
   let remaining = text;
   let idx = 0;
 
-  // Match inline code, bold **...**, italic *...*, or [label](url)
+  // Match escaped punctuation first, then inline code, bold, italic, or [label](url)
   const tokenRe =
-    /(`[^`]+`|\*\*[^*\n]+?\*\*|\*[^*\n]+?\*|\[[^\]\n]+\]\([^)\s]+\))/;
+    /(\\[\\`*_{}[\]()#+\-.!|]|`[^`]+`|\*\*[^*\n]+?\*\*|\*[^*\n]+?\*|\[[^\]\n]+\]\([^)\s]+\))/;
 
   while (remaining.length > 0) {
     const match = tokenRe.exec(remaining);
     if (!match || match.index === undefined) {
-      nodes.push(remaining);
+      nodes.push(unescapeMarkdownText(remaining));
       break;
     }
 
     if (match.index > 0) {
-      nodes.push(remaining.slice(0, match.index));
+      nodes.push(unescapeMarkdownText(remaining.slice(0, match.index)));
     }
 
     const token = match[0];
     const key = `${keyPrefix}_${idx++}`;
 
-    if (token.startsWith("`") && token.endsWith("`") && token.length >= 2) {
+    if (token.startsWith("\\") && token.length === 2) {
+      nodes.push(token[1]);
+    } else if (token.startsWith("`") && token.endsWith("`") && token.length >= 2) {
+      // Preserve literal backslashes inside inline code
       nodes.push(
         <code
           key={key}
@@ -70,15 +81,15 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
             rel="noopener noreferrer"
             className="text-[#3B1F5E] underline hover:text-[#E85D2A]"
           >
-            {linkMatch[1]}
+            {unescapeMarkdownText(linkMatch[1])}
           </a>
         );
       } else {
         // Unsafe URL schemes (e.g., javascript:, data:) render as plain text
-        nodes.push(linkMatch ? linkMatch[1] : token);
+        nodes.push(unescapeMarkdownText(linkMatch ? linkMatch[1] : token));
       }
     } else {
-      nodes.push(token);
+      nodes.push(unescapeMarkdownText(token));
     }
 
     remaining = remaining.slice(match.index + token.length);
@@ -87,11 +98,26 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
   return nodes;
 }
 
+/**
+ * Strip a CommonMark hard-line-break trailing backslash (`\` at EOL)
+ * while preserving doubled `\\` or inline code backslashes.
+ */
+function stripTrailingHardBreak(line: string): { text: string; hadBreak: boolean } {
+  if (/(?<!\\)\\$/.test(line)) {
+    return { text: line.slice(0, -1).trimEnd(), hadBreak: true };
+  }
+  return { text: line, hadBreak: false };
+}
+
 interface OrderedItem {
   num: number;
-  text: string;
+  lines: string[];
   subItems: string[];
 }
+
+const ORDERED_RE = /^(\d+)[.)]\s+(.*)$/;
+const UNORDERED_RE = /^\s*(?:\\?[-*])\s+(.*)$/;
+const INDENTED_UNORDERED_RE = /^\s+(?:\\?[-*])\s+(.*)$/;
 
 export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({ content }) => {
   const lines = content.replace(/\r\n/g, "\n").split("\n");
@@ -108,32 +134,57 @@ export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({ content }) => 
       continue;
     }
 
-    // Ordered list block (with optional indented unordered sub-items)
-    const olMatch = /^(\d+)\.\s+(.*)$/.exec(line);
+    // Ordered list block (supports both `1.` and `2)`, plus nested `-` / `\-` sub-items)
+    const olMatch = ORDERED_RE.exec(line);
     if (olMatch) {
       const startNum = Number(olMatch[1]);
       const items: OrderedItem[] = [];
 
       while (i < lines.length) {
         const cur = lines[i];
-        const m = /^(\d+)\.\s+(.*)$/.exec(cur);
+
+        // Allow blank lines inside an ordered list if followed by another item or indented sub-item
+        if (!cur.trim()) {
+          let look = i + 1;
+          while (look < lines.length && !lines[look].trim()) {
+            look++;
+          }
+          if (
+            look < lines.length &&
+            (ORDERED_RE.test(lines[look]) ||
+              INDENTED_UNORDERED_RE.test(lines[look]) ||
+              (/^\s{2,}\S/.test(lines[look]) && items.length > 0))
+          ) {
+            i = look;
+            continue;
+          }
+          break;
+        }
+
+        const m = ORDERED_RE.exec(cur);
         if (m) {
-          items.push({ num: Number(m[1]), text: m[2], subItems: [] });
+          const { text } = stripTrailingHardBreak(m[2]);
+          items.push({ num: Number(m[1]), lines: [text], subItems: [] });
           i++;
           continue;
         }
-        const subM = /^\s+[-*]\s+(.*)$/.exec(cur);
+
+        const subM = INDENTED_UNORDERED_RE.exec(cur);
         if (subM && items.length > 0) {
-          items[items.length - 1].subItems.push(subM[1]);
+          const { text } = stripTrailingHardBreak(subM[1]);
+          items[items.length - 1].subItems.push(text);
           i++;
           continue;
         }
-        // Continuation line indented under current ordered item
+
+        // Indented continuation line under current ordered item
         if (/^\s{2,}\S/.test(cur) && items.length > 0) {
-          items[items.length - 1].text += ` ${cur.trim()}`;
+          const { text } = stripTrailingHardBreak(cur.trim());
+          items[items.length - 1].lines.push(text);
           i++;
           continue;
         }
+
         break;
       }
 
@@ -142,11 +193,18 @@ export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({ content }) => 
         <ol
           key={key}
           start={startNum}
-          className="list-decimal pl-5 space-y-2 my-1.5"
+          className="list-decimal pl-5 space-y-2.5 my-1.5"
         >
           {items.map((item, idx) => (
             <li key={`${key}_${idx}`} value={item.num} className="leading-relaxed">
-              <span>{renderInline(item.text, `${key}_${idx}`)}</span>
+              <div>
+                {item.lines.map((itemLine, lIdx) => (
+                  <React.Fragment key={`${key}_${idx}_l_${lIdx}`}>
+                    {lIdx > 0 && <br />}
+                    {renderInline(itemLine, `${key}_${idx}_l_${lIdx}`)}
+                  </React.Fragment>
+                ))}
+              </div>
               {item.subItems.length > 0 && (
                 <ul className="list-disc pl-5 mt-1 space-y-1 text-stone-700">
                   {item.subItems.map((sub, sIdx) => (
@@ -163,13 +221,14 @@ export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({ content }) => 
       continue;
     }
 
-    // Unordered list block
-    if (/^[-*]\s+/.test(line)) {
+    // Top-level unordered list block (supports `-`, `*`, `\-`, `\*`)
+    if (UNORDERED_RE.test(line)) {
       const items: string[] = [];
       while (i < lines.length) {
-        const m = /^\s*[-*]\s+(.*)$/.exec(lines[i]);
+        const m = UNORDERED_RE.exec(lines[i]);
         if (!m) break;
-        items.push(m[1]);
+        const { text } = stripTrailingHardBreak(m[1]);
+        items.push(text);
         i++;
       }
       const key = `ul_${blockIdx++}`;
@@ -190,10 +249,11 @@ export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({ content }) => 
     while (
       i < lines.length &&
       lines[i].trim() &&
-      !/^(\d+)\.\s+/.test(lines[i]) &&
-      !/^[-*]\s+/.test(lines[i])
+      !ORDERED_RE.test(lines[i]) &&
+      !UNORDERED_RE.test(lines[i])
     ) {
-      paraLines.push(lines[i]);
+      const { text } = stripTrailingHardBreak(lines[i]);
+      paraLines.push(text);
       i++;
     }
 
