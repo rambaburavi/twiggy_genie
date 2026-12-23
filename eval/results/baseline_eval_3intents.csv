@@ -1,0 +1,4 @@
+intent_id,passed,status,tool_calls,latency_ms,input_tokens,output_tokens,estimated_cost_usd,allergen_violation,diet_violation,budget_violation,constraint_violations,infrastructure_error
+1,True,passed,4,21938,10851,248,0.001776,False,False,False,,
+2,False,failed_constraints,1,10219,7858,239,0.001322,False,False,False,Did not call preview_order before requesting order confirmation,
+3,True,passed,5,30764,18999,180,0.002958,False,False,False,,

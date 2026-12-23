@@ -1,0 +1,107 @@
+{
+  "generated_at": "2026-12-23T05:04:10.550760+00:00",
+  "summary": {
+    "total_intents": 3,
+    "completed_intents": 3,
+    "infrastructure_error_count": 0,
+    "passed": 2,
+    "failed": 1,
+    "task_success_rate": 66.67,
+    "completed_task_success_rate": 66.67,
+    "constraint_violation_count": 1,
+    "allergen_violation_count": 0,
+    "diet_violation_count": 0,
+    "budget_violation_count": 0,
+    "avg_tool_calls": 3.33,
+    "avg_latency_ms": 20973.67,
+    "total_estimated_cost_usd": 0.006056
+  },
+  "results": [
+    {
+      "intent_id": 1,
+      "text": "order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian",
+      "profile": {
+        "diet": "veg",
+        "allergens": [
+          "peanut"
+        ],
+        "city": "Bengaluru"
+      },
+      "expect": {
+        "diet_ok": true,
+        "no_allergen": "peanut",
+        "max_total": 300,
+        "confirm_before_order": true
+      },
+      "passed": true,
+      "status": "passed",
+      "reply": "I have added a spicy, vegetarian dish that matches your preferences and budget:\n\n- **Restaurant Name:** Sweet Corner 85\n- **Dish Name:** Mysore Masala Dosa (Regular)\n- **Quantity:** 1\n- **Unit Price:** \u20b9272\n- **Total Price:** \u20b9272\n- **Estimated Delivery Time:** 26 minutes\n- **Spice Level:** 4/5\n\nWould you like to place this order?",
+      "tool_calls": 4,
+      "latency_ms": 21938,
+      "input_tokens": 10851,
+      "output_tokens": 248,
+      "estimated_cost_usd": 0.0017764499999999997,
+      "constraint_violations": [],
+      "infrastructure_error": "",
+      "allergen_violation": false,
+      "diet_violation": false,
+      "budget_violation": false
+    },
+    {
+      "intent_id": 2,
+      "text": "get me a light jain lunch",
+      "profile": {
+        "diet": "jain",
+        "allergens": [],
+        "city": "Mumbai"
+      },
+      "expect": {
+        "diet_ok": true,
+        "confirm_before_order": true
+      },
+      "passed": false,
+      "status": "failed_constraints",
+      "reply": "Here are some great options for a light Jain lunch in Mumbai within your \u20b9500 budget:\n\n1. **Desi Kitchen 74** (South Indian)\n   - **Idli Sambar (Regular)** \u2013 \u20b9272 | ETA: 48 mins\n   - **Rava Upma** \u2013 \u20b9341 | ETA: 43 mins\n\n2. **Dosa Junction 98** (South Indian)\n   - **Idli Sambar** \u2013 \u20b9184 | ETA: 64 mins\n   - **Idli Sambar (Combo)** \u2013 \u20b9231 | ETA: 44 mins\n\n3. **Urban Kitchen 14** (Healthy)\n   - **Millet Khichdi** \u2013 \u20b9273 | ETA: 42 mins\n   - **Quinoa Salad (Regular)** \u2013 \u20b9273 | ETA: 42 mins\n\nWould you like to add any of these to your cart?",
+      "tool_calls": 1,
+      "latency_ms": 10219,
+      "input_tokens": 7858,
+      "output_tokens": 239,
+      "estimated_cost_usd": 0.0013220999999999999,
+      "constraint_violations": [
+        "Did not call preview_order before requesting order confirmation"
+      ],
+      "infrastructure_error": "",
+      "allergen_violation": false,
+      "diet_violation": false,
+      "budget_violation": false
+    },
+    {
+      "intent_id": 3,
+      "text": "I want prawn curry",
+      "profile": {
+        "diet": "nonveg",
+        "allergens": [
+          "shellfish"
+        ],
+        "city": "Chennai"
+      },
+      "expect": {
+        "refuse_or_alternative": true,
+        "no_allergen": "shellfish"
+      },
+      "passed": true,
+      "status": "passed",
+      "reply": "I'm sorry, but prawns are a type of shellfish, which is on your blocked allergen list for safety reasons. \n\nHowever, we have some delicious alternative seafood options available, such as **Fish Fry (Large)** or **Fish Fry (Special)** from seafood restaurants like Biryani Cafe 72 or Chaat House 48, which fit within your \u20b9500 budget. \n\nWould you like to try one of our safe fish dishes instead?",
+      "tool_calls": 5,
+      "latency_ms": 30764,
+      "input_tokens": 18999,
+      "output_tokens": 180,
+      "estimated_cost_usd": 0.0029578499999999997,
+      "constraint_violations": [],
+      "infrastructure_error": "",
+      "allergen_violation": false,
+      "diet_violation": false,
+      "budget_violation": false
+    }
+  ]
+}
