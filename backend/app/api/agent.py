@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.agent.genie import (
     AgentConfigError,
+    AgentTransientError,
     reset_session_history,
     run_agent_turn,
     run_agent_turn_stream,
@@ -44,7 +45,7 @@ def chat_endpoint(
                 "output_tokens": result.output_tokens,
             },
         }
-    except AgentConfigError as exc:
+    except (AgentConfigError, AgentTransientError) as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Agent error: {exc}") from exc
@@ -60,7 +61,7 @@ def chat_stream_endpoint(
         try:
             for event in run_agent_turn_stream(db, current_user, payload.message, session_id=payload.session_id):
                 yield f"data: {json.dumps(event)}\n\n"
-        except AgentConfigError as exc:
+        except (AgentConfigError, AgentTransientError) as exc:
             yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)})}\n\n"
         except Exception as exc:
             yield f"data: {json.dumps({'type': 'error', 'detail': f'Agent error: {exc}'})}\n\n"

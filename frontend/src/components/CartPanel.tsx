@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -33,6 +33,18 @@ export const CartPanel: React.FC<CartPanelProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  const cartSignature = cart
+    ? `${cart.restaurant_id ?? ""}:${cart.total_amount}:${cart.items
+        .map((i) => `${i.dish_id}=${i.quantity}`)
+        .sort()
+        .join(",")}`
+    : "";
+
+  useEffect(() => {
+    setPreview(null);
+    setHighValueAck(false);
+  }, [cartSignature]);
 
   const handleQtyChange = async (dishId: string, nextQty: number) => {
     setError(null);

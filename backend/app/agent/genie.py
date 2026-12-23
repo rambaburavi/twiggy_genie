@@ -3,11 +3,15 @@
 from collections import defaultdict
 from dataclasses import dataclass, field
 import json
+import random
+import re
 import time
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 import threading
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
+import httpx
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -18,6 +22,13 @@ from app.services.commerce import CommerceError
 
 class AgentConfigError(Exception):
     """Raised when GEMINI_API_KEY or model configuration is missing."""
+
+
+class AgentTransientError(Exception):
+    """Raised when Gemini fails transiently after bounded retries or quota exhaustion."""
+
+
+_TRANSIENT_STATUS_CODES = {429, 500, 502, 503, 504}
 
 
 # In-memory multi-turn conversation store keyed by (user_id, session_id)
@@ -40,6 +51,72 @@ def _wait_for_gemini_slot() -> None:
             time.sleep(_GEMINI_REQUEST_INTERVAL_SECONDS - elapsed)
 
         _GEMINI_LAST_REQUEST_TIME = time.monotonic()
+
+
+def _is_daily_quota_exhausted(exc: genai_errors.APIError) -> bool:
+    """Detect clearly exhausted daily quotas that should not be retried."""
+    details = getattr(exc, "details", None) or getattr(exc, "response_json", None) or ""
+    msg = f"{exc} {details}".lower()
+    return ("perday" in msg or "per_day" in msg or "daily" in msg or "requestsperday" in msg) and "quota" in msg
+
+
+def _extract_retry_delay_seconds(exc: genai_errors.APIError) -> float | None:
+    """Safely extract server-suggested retry delay in seconds, clamped to [0, 15]."""
+    payload = getattr(exc, "details", None) or getattr(exc, "response_json", None)
+    if isinstance(payload, dict):
+        text = json.dumps(payload)
+        match = re.search(r'"retryDelay"\s*:\s*"([0-9]+(?:\.[0-9]+)?)s"', text)
+        if match:
+            return min(15.0, max(0.0, float(match.group(1))))
+    return None
+
+
+def _generate_content_with_retry(
+    client: genai.Client,
+    model: str,
+    contents: Any,
+    config: types.GenerateContentConfig,
+    *,
+    max_retries: int = 2,
+    base_delay: float = 2.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    jitter_fn: Callable[[float, float], float] = random.uniform,
+) -> Any:
+    """Call client.models.generate_content with bounded retries on transient errors.
+
+    Backoff sleeps happen strictly outside _GEMINI_REQUEST_LOCK, while preserving
+    the 5-second process-level interval via _wait_for_gemini_slot() per attempt.
+    """
+    for attempt in range(max_retries + 1):
+        _wait_for_gemini_slot()
+        try:
+            return client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=config,
+            )
+        except genai_errors.APIError as exc:
+            code = getattr(exc, "code", None)
+            if code not in _TRANSIENT_STATUS_CODES:
+                raise
+            if _is_daily_quota_exhausted(exc):
+                raise AgentTransientError(
+                    "Genie AI daily quota is currently exhausted. Please try again later."
+                ) from exc
+            if attempt >= max_retries:
+                raise AgentTransientError(
+                    "Genie AI is temporarily busy due to high demand. Please try again in a few seconds."
+                ) from exc
+            server_delay = _extract_retry_delay_seconds(exc) or 0.0
+            delay = min(15.0, max(server_delay, base_delay * (2**attempt)) + max(0.0, jitter_fn(0.0, 1.0)))
+            sleep_fn(delay)
+        except (httpx.TimeoutException, TimeoutError, ConnectionError) as exc:
+            if attempt >= max_retries:
+                raise AgentTransientError(
+                    "Genie AI timed out while contacting the model service. Please try again in a few seconds."
+                ) from exc
+            delay = min(15.0, base_delay * (2**attempt) + max(0.0, jitter_fn(0.0, 1.0)))
+            sleep_fn(delay)
 
 @dataclass
 class AgentTurnResult:
@@ -330,6 +407,7 @@ def run_agent_turn_stream(
     client = genai.Client(api_key=settings.gemini_api_key.strip())
 
     history = _SESSION_HISTORIES[(user.id, session_id)]
+    initial_history_len = len(history)
     history.append(types.Content(role="user", parts=[types.Part.from_text(text=message)]))
 
     config = types.GenerateContentConfig(
@@ -343,94 +421,107 @@ def run_agent_turn_stream(
     total_output_tokens = 0
     final_reply = ""
 
-    for _ in range(max_steps):
-        _wait_for_gemini_slot()
-        response = client.models.generate_content(
-        model=settings.gemini_model,
-        contents=history,
-        config=config,
-)
+    try:
+        for _ in range(max_steps):
+            response = _generate_content_with_retry(
+                client,
+                model=settings.gemini_model,
+                contents=history,
+                config=config,
+            )
 
-        if response.usage_metadata:
-            total_input_tokens += response.usage_metadata.prompt_token_count or 0
-            total_output_tokens += response.usage_metadata.candidates_token_count or 0
+            if response.usage_metadata:
+                total_input_tokens += response.usage_metadata.prompt_token_count or 0
+                total_output_tokens += response.usage_metadata.candidates_token_count or 0
 
-        candidate = response.candidates[0] if response.candidates else None
-        if candidate is None or candidate.content is None:
-            final_reply = "I'm sorry, I couldn't generate a response. Please try again."
-            break
+            candidate = response.candidates[0] if response.candidates else None
+            if candidate is None or candidate.content is None:
+                final_reply = "I'm sorry, I couldn't generate a response. Please try again."
+                break
 
-        history.append(candidate.content)
-        function_calls = [p.function_call for p in candidate.content.parts if p.function_call is not None]
+            history.append(candidate.content)
+            function_calls = [p.function_call for p in candidate.content.parts if p.function_call is not None]
 
-        if not function_calls:
-            text_parts = [p.text for p in candidate.content.parts if p.text]
-            final_reply = "\n".join(text_parts).strip() or "Done."
-            break
+            if not function_calls:
+                text_parts = [p.text for p in candidate.content.parts if p.text]
+                final_reply = "\n".join(text_parts).strip() or "Done."
+                break
 
-        response_parts: list[types.Part] = []
-        for fc in function_calls:
-            fn_name = fc.name
-            fn_args = dict(fc.args) if fc.args else {}
-            yield {"type": "tool_call", "name": fn_name, "args": fn_args}
+            response_parts: list[types.Part] = []
+            for fc in function_calls:
+                fn_name = fc.name
+                fn_args = dict(fc.args) if fc.args else {}
+                yield {"type": "tool_call", "name": fn_name, "args": fn_args}
 
-            ok, result = _execute_tool(db, user, fn_name, fn_args)
-            trace_entry = {
-                "name": fn_name,
-                "args": fn_args,
-                "ok": ok,
-                "result": result,
-            }
-            tool_trace.append(trace_entry)
-            yield {"type": "tool_result", **trace_entry}
+                ok, result = _execute_tool(db, user, fn_name, fn_args)
+                trace_entry = {
+                    "name": fn_name,
+                    "args": fn_args,
+                    "ok": ok,
+                    "result": result,
+                }
+                tool_trace.append(trace_entry)
+                yield {"type": "tool_result", **trace_entry}
 
-            if fn_name in ("add_to_cart", "update_cart_item", "view_cart", "place_order"):
-                cart_data = commerce.view_cart(db, user).model_dump(mode="json")
-                yield {"type": "cart_updated", "cart": cart_data}
+                if fn_name in ("add_to_cart", "update_cart_item", "view_cart", "place_order"):
+                    cart_data = commerce.view_cart(db, user).model_dump(mode="json")
+                    yield {"type": "cart_updated", "cart": cart_data}
 
-            response_parts.append(
-                types.Part.from_function_response(
-                    name=fn_name,
-                    response={"ok": ok, "result": result},
+                response_parts.append(
+                    types.Part.from_function_response(
+                        name=fn_name,
+                        response={"ok": ok, "result": result},
+                    )
+                )
+
+            history.append(types.Content(role="user", parts=response_parts))
+
+        if not final_reply:
+            # Force a final natural-language summary without tools and without polluting history
+            summary_config = types.GenerateContentConfig(
+                system_instruction=_build_system_prompt(user),
+                temperature=0.2,
+            )
+            summary_part = types.Part.from_text(
+                text=(
+                    "Summarize the results of the tool calls above for the user. "
+                    "List suitable options you found, or truthfully explain why no matching options were found "
+                    "under their diet, allergen, budget, or ETA constraints."
                 )
             )
-
-        history.append(types.Content(role="user", parts=response_parts))
-
-    if not final_reply:
-        # Force a final natural-language summary without tools instead of a generic boilerplate fallback
-        _wait_for_gemini_slot()
-        summary_config = types.GenerateContentConfig(
-            system_instruction=_build_system_prompt(user),
-            temperature=0.2,
-        )
-        history.append(
-            types.Content(
-                role="user",
-                parts=[
-                    types.Part.from_text(
-                        text=(
-                            "Summarize the results of the tool calls above for the user. "
-                            "List suitable options you found, or truthfully explain why no matching options were found "
-                            "under their diet, allergen, budget, or ETA constraints."
-                        )
-                    )
-                ],
+            if history and history[-1].role == "user":
+                summary_contents = list(history[:-1]) + [
+                    types.Content(role="user", parts=[*(history[-1].parts or []), summary_part])
+                ]
+            else:
+                summary_contents = list(history) + [types.Content(role="user", parts=[summary_part])]
+            summary_resp = _generate_content_with_retry(
+                client,
+                model=settings.gemini_model,
+                contents=summary_contents,
+                config=summary_config,
             )
-        )
-        summary_resp = client.models.generate_content(
-            model=settings.gemini_model,
-            contents=history,
-            config=summary_config,
-        )
-        if summary_resp.usage_metadata:
-            total_input_tokens += summary_resp.usage_metadata.prompt_token_count or 0
-            total_output_tokens += summary_resp.usage_metadata.candidates_token_count or 0
-        cand = summary_resp.candidates[0] if summary_resp.candidates else None
-        if cand and cand.content:
-            history.append(cand.content)
-            text_parts = [p.text for p in cand.content.parts if p.text]
-            final_reply = "\n".join(text_parts).strip()
+            if summary_resp.usage_metadata:
+                total_input_tokens += summary_resp.usage_metadata.prompt_token_count or 0
+                total_output_tokens += summary_resp.usage_metadata.candidates_token_count or 0
+            cand = summary_resp.candidates[0] if summary_resp.candidates else None
+            if cand and cand.content:
+                history.append(cand.content)
+                text_parts = [p.text for p in cand.content.parts if p.text]
+                final_reply = "\n".join(text_parts).strip()
+    except Exception:
+        if len(history) <= initial_history_len + 1:
+            # Failed on first model call: roll back unpaired user turn
+            del history[initial_history_len:]
+        elif history[-1].role == "user":
+            # Failed after successful tool interactions: preserve tool turns and close cleanly with model turn
+            history.append(
+                types.Content(
+                    role="model",
+                    parts=[types.Part.from_text(text="Temporary error occurred after tool execution.")],
+                )
+            )
+        raise
 
     if not final_reply:
         final_reply = "No matching dishes were found within your current dietary, allergen, or budget constraints."
